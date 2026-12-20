@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Tactics Rise</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0a12;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #e8e0d0;
+      touch-action: none;
+    }
+    #game {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #ui {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      pointer-events: none;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.85);
+      z-index: 10;
+    }
+    #ui h1 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: #f0e6d2;
+    }
+    #ui .sub {
+      font-size: 0.8rem;
+      opacity: 0.7;
+      margin-top: 3px;
+    }
+    #hint {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 0.75rem;
+      opacity: 0.55;
+      pointer-events: none;
+      text-shadow: 0 1px 6px rgba(0,0,0,0.9);
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="ui">
+    <h1>Tactics Rise</h1>
+    <div class="sub">Tier 0 · Anchor ready</div>
+  </div>
+  <div id="hint">smooth simple units · grid foundation</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // -------------------------------------------------
+    // Tactics Rise — single-file starter
+    // Smooth but simple models · FFT + roguelite vision
+    // -------------------------------------------------
+
+    const canvas = document.getElementById('game');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0c0c18);
+    scene.fog = new THREE.Fog(0x0c0c18, 18, 42);
+
+    const camera = new THREE.PerspectiveCamera(
+      45,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      100
+    );
+    camera.position.set(10, 12, 14);
+    camera.lookAt(0, 0, 0);
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    // Soft dramatic lighting
+    const ambient = new THREE.AmbientLight(0x404060, 0.55);
+    scene.add(ambient);
+
+    const keyLight = new THREE.DirectionalLight(0xfff0e0, 1.35);
+    keyLight.position.set(8, 16, 6);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 40;
+    keyLight.shadow.camera.left = -15;
+    keyLight.shadow.camera.right = 15;
+    keyLight.shadow.camera.top = 15;
+    keyLight.shadow.camera.bottom = -15;
+    scene.add(keyLight);
+
+    const fill = new THREE.DirectionalLight(0x8090c0, 0.35);
+    fill.position.set(-6, 8, -4);
+    scene.add(fill);
+
+    // -------------------------------------------------
+    // Tactics grid
+    // -------------------------------------------------
+    const GRID_SIZE = 8;
+    const TILE = 1.2;
+
+    const gridGroup = new THREE.Group();
+    scene.add(gridGroup);
+
+    const tileGeo = new THREE.BoxGeometry(TILE * 0.96, 0.12, TILE * 0.96);
+    const tileMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2a3a,
+      roughness: 0.85,
+      metalness: 0.05
+    });
+    const tileMatAlt = new THREE.MeshStandardMaterial({
+      color: 0x232333,
+      roughness: 0.85,
+      metalness: 0.05
+    });
+
+    for (let x = 0; x < GRID_SIZE; x++) {
+      for (let z = 0; z < GRID_SIZE; z++) {
+        const mat = (x + z) % 2 === 0 ? tileMat : tileMatAlt;
+        const tile = new THREE.Mesh(tileGeo, mat);
+        tile.position.set(
+          (x - GRID_SIZE / 2 + 0.5) * TILE,
+          0,
+          (z - GRID_SIZE / 2 + 0.5) * TILE
+        );
+        tile.receiveShadow = true;
+        tile.userData = { gridX: x, gridZ: z };
+        gridGroup.add(tile);
+      }
+    }
+
+    const gridHelper = new THREE.GridHelper(
+      GRID_SIZE * TILE,
+      GRID_SIZE,
+      0x3a3a50,
+      0x2a2a40
+    );
+    gridHelper.position.y = 0.07;
+    scene.add(gridHelper);
+
+    // -------------------------------------------------
+    // Smooth simple unit (capsule + sphere)
+    // Clean silhouette, soft materials
+    // -------------------------------------------------
+    function createSimpleUnit(color) {
+      const unit = new THREE.Group();
+
+      // Body
+      const bodyGeo = new THREE.CapsuleGeometry(0.28, 0.55, 6, 12);
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: 0.45,
+        metalness: 0.1
+      });
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.position.y = 0.55;
+      body.castShadow = true;
+      unit.add(body);
+
+      // Head
+      const headGeo = new THREE.SphereGeometry(0.22, 16, 12);
+      const headMat = new THREE.MeshStandardMaterial({
+        color: 0xe8d0b8,
+        roughness: 0.55
+      });
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.y = 1.15;
+      head.castShadow = true;
+      unit.add(head);
+
+      // Back accent / cape for silhouette
+      const capeGeo = new THREE.BoxGeometry(0.35, 0.5, 0.08);
+      const capeMat = new THREE.MeshStandardMaterial({
+        color: 0x1a1a2a,
+        roughness: 0.7
+      });
+      const cape = new THREE.Mesh(capeGeo, capeMat);
+      cape.position.set(0, 0.6, -0.2);
+      cape.castShadow = true;
+      unit.add(cape);
+
+      return unit;
+    }
+
+    // Persistent Anchor (blue)
+    const anchor = createSimpleUnit(0x4a90d9);
+    anchor.position.set(0, 0.06, 0);
+    scene.add(anchor);
+
+    // Procedural allies
+    const ally1 = createSimpleUnit(0xd94a4a);
+    ally1.position.set(-TILE * 1.5, 0.06, TILE);
+    scene.add(ally1);
+
+    const ally2 = createSimpleUnit(0x4ad97a);
+    ally2.position.set(TILE * 1.5, 0.06, -TILE);
+    scene.add(ally2);
+
+    // -------------------------------------------------
+    // Gentle camera orbit + idle bob
+    // -------------------------------------------------
+    let angle = 0.4;
+    const radius = 18;
+    const height = 11;
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      angle += 0.0015;
+      camera.position.x = Math.sin(angle) * radius;
+      camera.position.z = Math.cos(angle) * radius;
+      camera.position.y = height;
+      camera.lookAt(0, 0.5, 0);
+
+      const t = performance.now() * 0.002;
+      anchor.position.y = 0.06 + Math.sin(t) * 0.03;
+      ally1.position.y = 0.06 + Math.sin(t + 1.2) * 0.03;
+      ally2.position.y = 0.06 + Math.sin(t + 2.4) * 0.03;
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    console.log('Tactics Rise — single-file scene online. Blue unit is the Anchor.');
+  </script>
+</body>
+</html>
