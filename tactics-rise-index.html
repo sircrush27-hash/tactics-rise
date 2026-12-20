@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Tactics Rise</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0a12;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #e8e0d0;
+      touch-action: none;
+      user-select: none;
+    }
+    #game {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #ui {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      pointer-events: none;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.85);
+      z-index: 10;
+    }
+    #ui h1 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: #f0e6d2;
+    }
+    #ui .sub {
+      font-size: 0.8rem;
+      opacity: 0.7;
+      margin-top: 3px;
+    }
+    #status {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 0.8rem;
+      opacity: 0.8;
+      pointer-events: none;
+      text-shadow: 0 1px 6px rgba(0,0,0,0.9);
+      background: rgba(0,0,0,0.35);
+      padding: 6px 14px;
+      border-radius: 20px;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="ui">
+    <h1>Tactics Rise</h1>
+    <div class="sub">Tier 0 · Select & Move</div>
+  </div>
+  <div id="status">Tap a unit, then a tile to move</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // -------------------------------------------------
+    // Tactics Rise — fat single-file v2
+    // Select units + move on the grid
+    // -------------------------------------------------
+
+    const canvas = document.getElementById('game');
+    const statusEl = document.getElementById('status');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0c0c18);
+    scene.fog = new THREE.Fog(0x0c0c18, 18, 42);
+
+    const camera = new THREE.PerspectiveCamera(
+      45,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      100
+    );
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    // Lights
+    scene.add(new THREE.AmbientLight(0x404060, 0.55));
+
+    const keyLight = new THREE.DirectionalLight(0xfff0e0, 1.35);
+    keyLight.position.set(8, 16, 6);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 40;
+    keyLight.shadow.camera.left = -15;
+    keyLight.shadow.camera.right = 15;
+    keyLight.shadow.camera.top = 15;
+    keyLight.shadow.camera.bottom = -15;
+    scene.add(keyLight);
+
+    const fill = new THREE.DirectionalLight(0x8090c0, 0.35);
+    fill.position.set(-6, 8, -4);
+    scene.add(fill);
+
+    // -------------------------------------------------
+    // Grid
+    // -------------------------------------------------
+    const GRID_SIZE = 8;
+    const TILE = 1.2;
+
+    const tiles = [];
+    const tileMeshes = [];
+    const units = [];
+
+    const gridGroup = new THREE.Group();
+    scene.add(gridGroup);
+
+    const tileGeo = new THREE.BoxGeometry(TILE * 0.96, 0.12, TILE * 0.96);
+    const tileMat = new THREE.MeshStandardMaterial({ color: 0x2a2a3a, roughness: 0.85, metalness: 0.05 });
+    const tileMatAlt = new THREE.MeshStandardMaterial({ color: 0x232333, roughness: 0.85, metalness: 0.05 });
+    const highlightMat = new THREE.MeshStandardMaterial({
+      color: 0x5a8fff,
+      emissive: 0x1a3a8a,
+      emissiveIntensity: 0.6,
+      roughness: 0.6
+    });
+    const moveRangeMat = new THREE.MeshStandardMaterial({
+      color: 0x3a6a4a,
+      emissive: 0x1a3a2a,
+      emissiveIntensity: 0.4,
+      roughness: 0.7
+    });
+
+    for (let x = 0; x < GRID_SIZE; x++) {
+      tiles[x] = [];
+      for (let z = 0; z < GRID_SIZE; z++) {
+        const mat = (x + z) % 2 === 0 ? tileMat.clone() : tileMatAlt.clone();
+        const mesh = new THREE.Mesh(tileGeo, mat);
+        mesh.position.set(
+          (x - GRID_SIZE / 2 + 0.5) * TILE,
+          0,
+          (z - GRID_SIZE / 2 + 0.5) * TILE
+        );
+        mesh.receiveShadow = true;
+        mesh.userData = { gridX: x, gridZ: z, type: 'tile', originalMat: mat };
+        gridGroup.add(mesh);
+        tiles[x][z] = { mesh, unit: null };
+        tileMeshes.push(mesh);
+      }
+    }
+
+    const gridHelper = new THREE.GridHelper(GRID_SIZE * TILE, GRID_SIZE, 0x3a3a50, 0x2a2a40);
+    gridHelper.position.y = 0.07;
+    scene.add(gridHelper);
+
+    // -------------------------------------------------
+    // Units (smooth simple)
+    // -------------------------------------------------
+    function createSimpleUnit(color, name, isAnchor = false) {
+      const unit = new THREE.Group();
+      unit.userData = {
+        type: 'unit',
+        name,
+        isAnchor,
+        gridX: 0,
+        gridZ: 0,
+        color,
+        selected: false,
+        moving: false
+      };
+
+      const bodyGeo = new THREE.CapsuleGeometry(0.28, 0.55, 6, 12);
+      const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.1 });
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.position.y = 0.55;
+      body.castShadow = true;
+      unit.add(body);
+      unit.userData.body = body;
+
+      const headGeo = new THREE.SphereGeometry(0.22, 16, 12);
+      const headMat = new THREE.MeshStandardMaterial({ color: 0xe8d0b8, roughness: 0.55 });
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.y = 1.15;
+      head.castShadow = true;
+      unit.add(head);
+
+      const capeGeo = new THREE.BoxGeometry(0.35, 0.5, 0.08);
+      const capeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a2a, roughness: 0.7 });
+      const cape = new THREE.Mesh(capeGeo, capeMat);
+      cape.position.set(0, 0.6, -0.2);
+      cape.castShadow = true;
+      unit.add(cape);
+
+      // Selection ring
+      const ringGeo = new THREE.RingGeometry(0.45, 0.55, 32);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0x80c0ff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.08;
+      ring.visible = false;
+      unit.add(ring);
+      unit.userData.ring = ring;
+
+      return unit;
+    }
+
+    function placeUnit(unit, gx, gz) {
+      if (tiles[unit.userData.gridX] && tiles[unit.userData.gridX][unit.userData.gridZ]) {
+        tiles[unit.userData.gridX][unit.userData.gridZ].unit = null;
+      }
+      unit.userData.gridX = gx;
+      unit.userData.gridZ = gz;
+      unit.position.set(
+        (gx - GRID_SIZE / 2 + 0.5) * TILE,
+        0.06,
+        (gz - GRID_SIZE / 2 + 0.5) * TILE
+      );
+      tiles[gx][gz].unit = unit;
+    }
+
+    const anchor = createSimpleUnit(0x4a90d9, 'Anchor', true);
+    placeUnit(anchor, 3, 3);
+    scene.add(anchor);
+    units.push(anchor);
+
+    const ally1 = createSimpleUnit(0xd94a4a, 'Ally');
+    placeUnit(ally1, 2, 4);
+    scene.add(ally1);
+    units.push(ally1);
+
+    const ally2 = createSimpleUnit(0x4ad97a, 'Ally');
+    placeUnit(ally2, 5, 2);
+    scene.add(ally2);
+    units.push(ally2);
+
+    // -------------------------------------------------
+    // Selection & movement
+    // -------------------------------------------------
+    let selectedUnit = null;
+    const MOVE_RANGE = 3;
+
+    function clearHighlights() {
+      for (const mesh of tileMeshes) {
+        mesh.material = mesh.userData.originalMat;
+      }
+    }
+
+    function showMoveRange(unit) {
+      clearHighlights();
+      const ux = unit.userData.gridX;
+      const uz = unit.userData.gridZ;
+      for (let x = 0; x < GRID_SIZE; x++) {
+        for (let z = 0; z < GRID_SIZE; z++) {
+          const dist = Math.abs(x - ux) + Math.abs(z - uz);
+          if (dist > 0 && dist <= MOVE_RANGE && !tiles[x][z].unit) {
+            tiles[x][z].mesh.material = moveRangeMat;
+          }
+        }
+      }
+    }
+
+    function selectUnit(unit) {
+      if (selectedUnit) {
+        selectedUnit.userData.ring.visible = false;
+        selectedUnit.userData.selected = false;
+      }
+      selectedUnit = unit;
+      unit.userData.selected = true;
+      unit.userData.ring.visible = true;
+      showMoveRange(unit);
+      statusEl.textContent = unit.userData.name + ' selected · tap a green tile to move';
+    }
+
+    function deselect() {
+      if (selectedUnit) {
+        selectedUnit.userData.ring.visible = false;
+        selectedUnit.userData.selected = false;
+      }
+      selectedUnit = null;
+      clearHighlights();
+      statusEl.textContent = 'Tap a unit, then a tile to move';
+    }
+
+    function moveUnitTo(unit, gx, gz) {
+      if (unit.userData.moving) return;
+      const start = unit.position.clone();
+      const end = new THREE.Vector3(
+        (gx - GRID_SIZE / 2 + 0.5) * TILE,
+        0.06,
+        (gz - GRID_SIZE / 2 + 0.5) * TILE
+      );
+
+      tiles[unit.userData.gridX][unit.userData.gridZ].unit = null;
+      unit.userData.gridX = gx;
+      unit.userData.gridZ = gz;
+      tiles[gx][gz].unit = unit;
+
+      unit.userData.moving = true;
+      const duration = 380;
+      const startTime = performance.now();
+
+      function step(now) {
+        const t = Math.min(1, (now - startTime) / duration);
+        const ease = 1 - Math.pow(1 - t, 2.5);
+        unit.position.lerpVectors(start, end, ease);
+        unit.position.y = 0.06 + Math.sin(t * Math.PI) * 0.35;
+
+        if (t < 1) {
+          requestAnimationFrame(step);
+        } else {
+          unit.position.copy(end);
+          unit.userData.moving = false;
+          clearHighlights();
+          showMoveRange(unit);
+          statusEl.textContent = unit.userData.name + ' moved · tap another tile or unit';
+        }
+      }
+      requestAnimationFrame(step);
+    }
+
+    // -------------------------------------------------
+    // Input
+    // -------------------------------------------------
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+
+    function getPointerPos(event) {
+      const rect = canvas.getBoundingClientRect();
+      let clientX, clientY;
+      if (event.touches && event.touches.length) {
+        clientX = event.touches[0].clientX;
+        clientY = event.touches[0].clientY;
+      } else {
+        clientX = event.clientX;
+        clientY = event.clientY;
+      }
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    }
+
+    function onPointerDown(event) {
+      event.preventDefault();
+      getPointerPos(event);
+      raycaster.setFromCamera(pointer, camera);
+
+      const unitHits = raycaster.intersectObjects(units, true);
+      if (unitHits.length > 0) {
+        let obj = unitHits[0].object;
+        while (obj.parent && obj.userData.type !== 'unit') obj = obj.parent;
+        if (obj.userData.type === 'unit') {
+          if (selectedUnit === obj) {
+            deselect();
+          } else {
+            selectUnit(obj);
+          }
+          return;
+        }
+      }
+
+      const tileHits = raycaster.intersectObjects(tileMeshes);
+      if (tileHits.length > 0) {
+        const tile = tileHits[0].object;
+        const gx = tile.userData.gridX;
+        const gz = tile.userData.gridZ;
+
+        if (selectedUnit) {
+          const dist = Math.abs(gx - selectedUnit.userData.gridX) + Math.abs(gz - selectedUnit.userData.gridZ);
+          if (dist > 0 && dist <= MOVE_RANGE && !tiles[gx][gz].unit) {
+            moveUnitTo(selectedUnit, gx, gz);
+          } else if (tiles[gx][gz].unit) {
+            selectUnit(tiles[gx][gz].unit);
+          } else {
+            clearHighlights();
+            tile.material = highlightMat;
+            statusEl.textContent = 'Out of range · choose a green tile or another unit';
+          }
+        } else {
+          clearHighlights();
+          tile.material = highlightMat;
+          statusEl.textContent = 'Tile selected · tap a unit to command';
+        }
+      } else {
+        deselect();
+      }
+    }
+
+    canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+
+    // -------------------------------------------------
+    // Camera
+    // -------------------------------------------------
+    let angle = 0.55;
+    const radius = 16;
+    const height = 11;
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      angle += 0.0012;
+      camera.position.x = Math.sin(angle) * radius;
+      camera.position.z = Math.cos(angle) * radius;
+      camera.position.y = height;
+      camera.lookAt(0, 0.4, 0);
+
+      const t = performance.now() * 0.002;
+      for (const u of units) {
+        if (!u.userData.moving) {
+          u.position.y = 0.06 + Math.sin(t + u.userData.gridX) * 0.025;
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    console.log('Tactics Rise v2 — select & move ready');
+  </script>
+</body>
+</html>
