@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Tactics Rise</title>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    html,body{width:100%;height:100%;overflow:hidden;background:#0a0a12;font-family:system-ui,-apple-system,sans-serif;color:#e8e0d0;touch-action:none;user-select:none}
+    #game{display:block;width:100%;height:100%}
+    #ui{position:absolute;top:14px;left:14px;pointer-events:none;text-shadow:0 2px 10px rgba(0,0,0,.85);z-index:10}
+    #ui h1{font-size:1.4rem;font-weight:700;letter-spacing:.05em;color:#f0e6d2}
+    #ui .sub{font-size:.78rem;opacity:.7;margin-top:3px}
+    #status{position:absolute;bottom:70px;left:50%;transform:translateX(-50%);font-size:.78rem;opacity:.9;pointer-events:none;text-shadow:0 1px 6px rgba(0,0,0,.9);background:rgba(0,0,0,.45);padding:6px 14px;border-radius:20px;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
+    #endTurn{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);background:#2a3a5a;color:#e8e0d0;border:1px solid #4a6a9a;padding:10px 28px;border-radius:24px;font-size:.9rem;font-weight:600;z-index:20;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+    #endTurn:active{background:#3a4a6a}
+    #endTurn:disabled{opacity:.4;pointer-events:none}
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="ui">
+    <h1>Tactics Rise</h1>
+    <div class="sub" id="phaseLabel">Player Phase</div>
+  </div>
+  <div id="status">Select unit · move then attack · End Turn when ready</div>
+  <button id="endTurn">End Turn</button>
+
+  <script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js" } }</script>
+  <script type="module">
+    import * as THREE from 'three';
+
+    const canvas = document.getElementById('game');
+    const statusEl = document.getElementById('status');
+    const phaseLabel = document.getElementById('phaseLabel');
+    const endTurnBtn = document.getElementById('endTurn');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0c0c18);
+    scene.fog = new THREE.Fog(0x0c0c18, 18, 42);
+
+    const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 100);
+    const renderer = new THREE.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    scene.add(new THREE.AmbientLight(0x404060, 0.55));
+    const key = new THREE.DirectionalLight(0xfff0e0, 1.35);
+    key.position.set(8,16,6); key.castShadow = true;
+    key.shadow.mapSize.set(2048,2048);
+    key.shadow.camera.near=1; key.shadow.camera.far=40;
+    key.shadow.camera.left=-15; key.shadow.camera.right=15;
+    key.shadow.camera.top=15; key.shadow.camera.bottom=-15;
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0x8090c0, 0.35);
+    fill.position.set(-6,8,-4); scene.add(fill);
+
+    const GRID=8, TILE=1.2;
+    const tiles=[], tileMeshes=[], units=[];
+    const gridGroup = new THREE.Group(); scene.add(gridGroup);
+
+    const tileGeo = new THREE.BoxGeometry(TILE*0.96, 0.12, TILE*0.96);
+    const matA = new THREE.MeshStandardMaterial({color:0x2a2a3a, roughness:0.85, metalness:0.05});
+    const matB = new THREE.MeshStandardMaterial({color:0x232333, roughness:0.85, metalness:0.05});
+    const moveMat = new THREE.MeshStandardMaterial({color:0x3a6a4a, emissive:0x1a3a2a, emissiveIntensity:0.45, roughness:0.7});
+    const atkMat  = new THREE.MeshStandardMaterial({color:0x8a4a2a, emissive:0x5a2010, emissiveIntensity:0.55, roughness:0.65});
+    const hiMat   = new THREE.MeshStandardMaterial({color:0x5a8fff, emissive:0x1a3a8a, emissiveIntensity:0.55, roughness:0.6});
+
+    for(let x=0;x<GRID;x++){
+      tiles[x]=[];
+      for(let z=0;z<GRID;z++){
+        const m = ((x+z)%2===0?matA:matB).clone();
+        const mesh = new THREE.Mesh(tileGeo, m);
+        mesh.position.set((x-GRID/2+0.5)*TILE, 0, (z-GRID/2+0.5)*TILE);
+        mesh.receiveShadow = true;
+        mesh.userData = {gridX:x, gridZ:z, type:'tile', originalMat:m};
+        gridGroup.add(mesh);
+        tiles[x][z] = {mesh, unit:null};
+        tileMeshes.push(mesh);
+      }
+    }
+    scene.add(new THREE.GridHelper(GRID*TILE, GRID, 0x3a3a50, 0x2a2a40).translateY(0.07));
+
+    function createUnit(color, name, isPlayer, maxHp=10){
+      const u = new THREE.Group();
+      u.userData = {type:'unit', name, isPlayer, gridX:0, gridZ:0, color, selected:false, moving:false, hasMoved:false, hasAttacked:false, hp:maxHp, maxHp, alive:true};
+
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28,0.55,6,12), new THREE.MeshStandardMaterial({color, roughness:0.45, metalness:0.1}));
+      body.position.y=0.55; body.castShadow=true; u.add(body); u.userData.body=body;
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.22,16,12), new THREE.MeshStandardMaterial({color:0xe8d0b8, roughness:0.55}));
+      head.position.y=1.15; head.castShadow=true; u.add(head);
+
+      const cape = new THREE.Mesh(new THREE.BoxGeometry(0.35,0.5,0.08), new THREE.MeshStandardMaterial({color:isPlayer?0x1a1a2a:0x2a1010, roughness:0.7}));
+      cape.position.set(0,0.6,-0.2); cape.castShadow=true; u.add(cape);
+
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.45,0.55,32), new THREE.MeshBasicMaterial({color:isPlayer?0x80c0ff:0xff8080, side:THREE.DoubleSide, transparent:true, opacity:0.85}));
+      ring.rotation.x=-Math.PI/2; ring.position.y=0.08; ring.visible=false; u.add(ring); u.userData.ring=ring;
+
+      const hpBg = new THREE.Mesh(new THREE.PlaneGeometry(0.7,0.08), new THREE.MeshBasicMaterial({color:0x111111, transparent:true, opacity:0.7}));
+      hpBg.position.set(0,1.55,0); u.add(hpBg);
+      const hpFill = new THREE.Mesh(new THREE.PlaneGeometry(0.66,0.05), new THREE.MeshBasicMaterial({color:isPlayer?0x4a90d9:0xd94a4a}));
+      hpFill.position.set(0,1.55,0.01); u.add(hpFill);
+      u.userData.hpFill=hpFill; u.userData.hpBg=hpBg;
+      return u;
+    }
+
+    function updateHp(u){ const r=Math.max(0,u.userData.hp/u.userData.maxHp); u.userData.hpFill.scale.x=r; u.userData.hpFill.position.x=-0.33*(1-r); }
+    function place(u,gx,gz){
+      if(tiles[u.userData.gridX]?.[u.userData.gridZ]) tiles[u.userData.gridX][u.userData.gridZ].unit=null;
+      u.userData.gridX=gx; u.userData.gridZ=gz;
+      u.position.set((gx-GRID/2+0.5)*TILE, 0.06, (gz-GRID/2+0.5)*TILE);
+      tiles[gx][gz].unit=u;
+    }
+    function remove(u){
+      u.userData.alive=false;
+      if(tiles[u.userData.gridX]?.[u.userData.gridZ]) tiles[u.userData.gridX][u.userData.gridZ].unit=null;
+      scene.remove(u);
+      const i=units.indexOf(u); if(i>=0) units.splice(i,1);
+    }
+    function setDim(u, dim){
+      const body=u.userData.body;
+      body.material.color.setHex(dim ? 0x555555 : u.userData.color);
+      body.material.opacity = dim ? 0.55 : 1;
+      body.material.transparent = dim;
+    }
+
+    // Players
+    const anchor=createUnit(0x4a90d9,'Anchor',true,14); place(anchor,1,2); scene.add(anchor); units.push(anchor);
+    const a1=createUnit(0x4ad97a,'Ally',true,10); place(a1,2,1); scene.add(a1); units.push(a1);
+    const a2=createUnit(0xd9a04a,'Ally',true,10); place(a2,0,3); scene.add(a2); units.push(a2);
+    // Enemies
+    const e1=createUnit(0xc03a3a,'Enemy',false,8); place(e1,6,6); scene.add(e1); units.push(e1);
+    const e2=createUnit(0xa03030,'Enemy',false,8); place(e2,5,5); scene.add(e2); units.push(e2);
+    const e3=createUnit(0xb04040,'Enemy',false,9); place(e3,7,4); scene.add(e3); units.push(e3);
+    units.forEach(updateHp);
+
+    let phase='player', selected=null;
+    const MOVE=3, ATK=1, DMG=4;
+
+    function setPhase(p){
+      phase=p;
+      phaseLabel.textContent = p==='player' ? 'Player Phase' : 'Enemy Phase';
+      endTurnBtn.disabled = p!=='player';
+      endTurnBtn.textContent = p==='player' ? 'End Turn' : 'Enemy thinking…';
+      deselect();
+      if(p==='player'){
+        units.forEach(u=>{
+          if(u.userData.isPlayer){
+            u.userData.hasMoved=false; u.userData.hasAttacked=false;
+            setDim(u,false);
+          }
+        });
+        statusEl.textContent='Player Phase — move then attack, End Turn when ready';
+      }
+    }
+
+    function clearHi(){ for(const m of tileMeshes) m.material=m.userData.originalMat; }
+
+    function showRanges(u){
+      clearHi();
+      if(!u||!u.userData.alive) return;
+      const ux=u.userData.gridX, uz=u.userData.gridZ;
+      const canMove = !u.userData.hasMoved;
+      const canAtk  = !u.userData.hasAttacked;
+      for(let x=0;x<GRID;x++) for(let z=0;z<GRID;z++){
+        const d=Math.abs(x-ux)+Math.abs(z-uz);
+        const occ=tiles[x][z].unit;
+        if(canMove && d>0 && d<=MOVE && !occ) tiles[x][z].mesh.material=moveMat;
+        else if(canAtk && d>0 && d<=ATK && occ && occ.userData.isPlayer!==u.userData.isPlayer && occ.userData.alive) tiles[x][z].mesh.material=atkMat;
+      }
+    }
+
+    function select(u){
+      if(!u.userData.alive) return;
+      if(phase==='player' && !u.userData.isPlayer){ statusEl.textContent='Enemy unit'; return; }
+      if(u.userData.hasMoved && u.userData.hasAttacked){ statusEl.textContent=u.userData.name+' finished acting'; return; }
+      if(selected){ selected.userData.ring.visible=false; selected.userData.selected=false; }
+      selected=u; u.userData.selected=true; u.userData.ring.visible=true;
+      showRanges(u);
+      statusEl.textContent=`${u.userData.name} (${u.userData.hp}/${u.userData.maxHp})`;
+    }
+
+    function deselect(){
+      if(selected){ selected.userData.ring.visible=false; selected.userData.selected=false; }
+      selected=null; clearHi();
+    }
+
+    function finishAction(u){
+      if(u.userData.hasMoved && u.userData.hasAttacked){
+        setDim(u,true);
+        if(selected===u) deselect();
+      } else {
+        showRanges(u);
+      }
+    }
+
+    function moveTo(u,gx,gz,cb){
+      if(u.userData.moving||!u.userData.alive||u.userData.hasMoved) return;
+      const start=u.position.clone();
+      const end=new THREE.Vector3((gx-GRID/2+0.5)*TILE,0.06,(gz-GRID/2+0.5)*TILE);
+      tiles[u.userData.gridX][u.userData.gridZ].unit=null;
+      u.userData.gridX=gx; u.userData.gridZ=gz;
+      tiles[gx][gz].unit=u;
+      u.userData.moving=true;
+      const dur=360, t0=performance.now();
+      (function step(now){
+        const t=Math.min(1,(now-t0)/dur), e=1-Math.pow(1-t,2.5);
+        u.position.lerpVectors(start,end,e);
+        u.position.y=0.06+Math.sin(t*Math.PI)*0.32;
+        if(t<1) requestAnimationFrame(step);
+        else {
+          u.position.copy(end); u.userData.moving=false;
+          u.userData.hasMoved=true;
+          if(cb) cb();
+          finishAction(u);
+        }
+      })(t0);
+    }
+
+    function doAttack(atk, def){
+      if(!atk.userData.alive||!def.userData.alive||atk.userData.hasAttacked) return;
+      def.userData.hp-=DMG; updateHp(def);
+      const orig=def.userData.body.material.emissive.getHex();
+      def.userData.body.material.emissive.setHex(0xff2222);
+      setTimeout(()=>{ if(def.userData.alive) def.userData.body.material.emissive.setHex(orig); },160);
+      atk.userData.hasAttacked=true;
+      if(def.userData.hp<=0){
+        statusEl.textContent=`${atk.userData.name} defeated ${def.userData.name}`;
+        remove(def);
+      } else statusEl.textContent=`${atk.userData.name} hits for ${DMG} (${def.userData.hp}/${def.userData.maxHp})`;
+      finishAction(atk);
+      checkEnd();
+    }
+
+    function checkEnd(){
+      const p=units.some(u=>u.userData.isPlayer&&u.userData.alive);
+      const e=units.some(u=>!u.userData.isPlayer&&u.userData.alive);
+      if(!e){ statusEl.textContent='Victory!'; endTurnBtn.disabled=true; }
+      if(!p){ statusEl.textContent='Defeat…'; endTurnBtn.disabled=true; }
+    }
+
+    async function enemyPhase(){
+      setPhase('enemy');
+      const enemies=units.filter(u=>!u.userData.isPlayer&&u.userData.alive);
+      for(const en of enemies){
+        await new Promise(r=>setTimeout(r,400));
+        if(!en.userData.alive) continue;
+        let nearest=null, best=999;
+        for(const p of units){
+          if(!p.userData.isPlayer||!p.userData.alive) continue;
+          const d=Math.abs(p.userData.gridX-en.userData.gridX)+Math.abs(p.userData.gridZ-en.userData.gridZ);
+          if(d<best){best=d; nearest=p;}
+        }
+        if(!nearest) continue;
+        if(best<=ATK){ doAttack(en,nearest); continue; }
+        // greedy step closer
+        const dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+        let bestC=null, bestD=best;
+        for(const [dx,dz] of dirs){
+          const nx=en.userData.gridX+dx, nz=en.userData.gridZ+dz;
+          if(nx<0||nx>=GRID||nz<0||nz>=GRID||tiles[nx][nz].unit) continue;
+          const nd=Math.abs(nearest.userData.gridX-nx)+Math.abs(nearest.userData.gridZ-nz);
+          if(nd<bestD){ bestD=nd; bestC={nx,nz}; }
+        }
+        if(bestC){
+          await new Promise(res=>{
+            moveTo(en, bestC.nx, bestC.nz, ()=>{
+              const d2=Math.abs(nearest.userData.gridX-en.userData.gridX)+Math.abs(nearest.userData.gridZ-en.userData.gridZ);
+              if(d2<=ATK && nearest.userData.alive) doAttack(en,nearest);
+              res();
+            });
+          });
+        }
+      }
+      await new Promise(r=>setTimeout(r,280));
+      setPhase('player');
+    }
+
+    endTurnBtn.onclick=()=>{ if(phase==='player'){ deselect(); enemyPhase(); } };
+
+    const ray=new THREE.Raycaster(), ptr=new THREE.Vector2();
+    function ptrPos(e){
+      const r=canvas.getBoundingClientRect();
+      const cx=e.touches?e.touches[0].clientX:e.clientX;
+      const cy=e.touches?e.touches[0].clientY:e.clientY;
+      ptr.x=((cx-r.left)/r.width)*2-1;
+      ptr.y=-((cy-r.top)/r.height)*2+1;
+    }
+
+    canvas.addEventListener('pointerdown', e=>{
+      if(phase!=='player') return;
+      e.preventDefault(); ptrPos(e); ray.setFromCamera(ptr,camera);
+
+      const uh=ray.intersectObjects(units,true);
+      if(uh.length){
+        let o=uh[0].object;
+        while(o.parent && o.userData.type!=='unit') o=o.parent;
+        if(o.userData.type==='unit' && o.userData.alive){
+          if(selected && selected.userData.isPlayer && !o.userData.isPlayer){
+            const d=Math.abs(o.userData.gridX-selected.userData.gridX)+Math.abs(o.userData.gridZ-selected.userData.gridZ);
+            if(d<=ATK && !selected.userData.hasAttacked){ doAttack(selected,o); return; }
+          }
+          if(selected===o) deselect(); else select(o);
+          return;
+        }
+      }
+
+      const th=ray.intersectObjects(tileMeshes);
+      if(th.length){
+        const tile=th[0].object, gx=tile.userData.gridX, gz=tile.userData.gridZ, occ=tiles[gx][gz].unit;
+        if(selected && selected.userData.isPlayer){
+          const d=Math.abs(gx-selected.userData.gridX)+Math.abs(gz-selected.userData.gridZ);
+          if(occ && !occ.userData.isPlayer && d<=ATK && occ.userData.alive && !selected.userData.hasAttacked){
+            doAttack(selected,occ); return;
+          }
+          if(d>0 && d<=MOVE && !occ && !selected.userData.hasMoved){
+            moveTo(selected,gx,gz); return;
+          }
+          if(occ && occ.userData.isPlayer) select(occ);
+          else { clearHi(); tile.material=hiMat; statusEl.textContent='Out of range'; }
+        } else {
+          clearHi(); tile.material=hiMat;
+          if(occ && occ.userData.alive) select(occ);
+        }
+      } else deselect();
+    }, {passive:false});
+
+    let angle=0.6;
+    (function loop(){
+      requestAnimationFrame(loop);
+      angle+=0.0009;
+      camera.position.set(Math.sin(angle)*16, 11, Math.cos(angle)*16);
+      camera.lookAt(0,0.4,0);
+      const t=performance.now()*0.002;
+      for(const u of units){
+        if(u.userData.alive && !u.userData.moving) u.position.y=0.06+Math.sin(t+u.userData.gridX)*0.022;
+        if(u.userData.hpFill){ u.userData.hpFill.lookAt(camera.position); u.userData.hpBg.lookAt(camera.position); }
+      }
+      renderer.render(scene,camera);
+    })();
+
+    addEventListener('resize',()=>{
+      camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth,innerHeight);
+    });
+
+    setPhase('player');
+    console.log('Tactics Rise v5 — move then attack, acted dimming, turns + AI');
+  </script>
+</body>
+</html>
